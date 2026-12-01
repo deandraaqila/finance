@@ -366,6 +366,15 @@
       return { url: result.secure_url, publicId: result.public_id };
     };
 
+    const getImageUploadErrorMessage = (error) => {
+      const message = error && error.message ? String(error.message) : '';
+      if (message.toLowerCase().includes('unsigned uploads')) {
+        const config = window.CLOUDINARY_CONFIG || {};
+        return `Cloudinary menolak preset "${config.uploadPreset || 'tidak diketahui'}" pada akun "${config.cloudName || 'tidak diketahui'}". Pastikan preset tersebut di akun yang sama memakai mode Unsigned, lalu muat ulang aplikasi.`;
+      }
+      return message || 'Gambar gagal diunggah.';
+    };
+
     // --- MAIN APP COMPONENT ---
     function App() {
       const [currentUser, setCurrentUser] = useState(null);
@@ -384,6 +393,8 @@
       const [isModalOpen, setIsModalOpen] = useState(false);
       const [editingTransaction, setEditingTransaction] = useState(null);
       const [notification, setNotification] = useState(null);
+      const [transactionToDelete, setTransactionToDelete] = useState(null);
+      const [isDeletingTransaction, setIsDeletingTransaction] = useState(false);
 
       // Listen Status Auth Firebase
       useEffect(() => {
@@ -449,6 +460,11 @@
         }
       };
 
+      const persistUserData = (newData) => {
+        if (!currentUser) return Promise.reject(new Error('Sesi pengguna tidak ditemukan. Silakan masuk kembali.'));
+        return db.collection('users').doc(currentUser.uid).set(newData, { merge: true });
+      };
+
       const handleSaveProfilePhoto = async (photo) => {
         if (!currentUser) throw new Error('Sesi pengguna tidak ditemukan. Silakan masuk kembali.');
 
@@ -474,6 +490,15 @@
         await user.updatePassword(newPassword);
       };
 
+      const handleSaveProfile = async (name) => {
+        const updatedData = {
+          ...appData,
+          user: { ...appData.user, name }
+        };
+        await persistUserData(updatedData);
+        setAppData(updatedData);
+      };
+
       // Dark Mode Effect
       useEffect(() => {
         if (darkMode) {
@@ -496,35 +521,50 @@
       };
 
       // --- CRUD OPERATIONS (TAMBAH, EDIT, HAPUS TERKONEKSI KE FIREBASE) ---
-      const handleSaveTransaction = (tx) => {
+      const handleSaveTransaction = async (tx) => {
         let newTransactions;
         if (editingTransaction) {
-          // UPDATE / EDIT TRANSAKSI
           newTransactions = appData.transactions.map(t => t.id === tx.id ? tx : t);
-          showToast('Transaksi berhasil diperbarui');
         } else {
-          // TAMBAH TRANSAKSI BARU
           newTransactions = [tx, ...appData.transactions];
-          showToast('Transaksi baru berhasil ditambahkan');
         }
         const updatedData = { ...appData, transactions: newTransactions };
-        setAppData(updatedData);
-        updateFirestore(updatedData);
+        try {
+          await persistUserData(updatedData);
+        } catch (error) {
+          console.error('Gagal menyimpan transaksi ke Firebase:', error);
+          throw new Error('Transaksi gagal disimpan ke Firebase. Periksa koneksi internet dan coba lagi.');
+        }
 
+        setAppData(updatedData);
+        showToast(editingTransaction ? 'Transaksi berhasil diperbarui' : 'Transaksi baru berhasil ditambahkan');
         setIsModalOpen(false);
         setEditingTransaction(null);
       };
 
       const handleDeleteTransaction = (id) => {
-        if (window.confirm('Apakah Anda yakin ingin menghapus transaksi ini?')) {
-          // HAPUS TRANSAKSI
-          const updatedData = {
-            ...appData,
-            transactions: appData.transactions.filter(t => t.id !== id)
-          };
+        const transaction = appData.transactions.find(t => t.id === id);
+        if (transaction) setTransactionToDelete(transaction);
+      };
+
+      const confirmDeleteTransaction = async () => {
+        if (!transactionToDelete || isDeletingTransaction) return;
+
+        setIsDeletingTransaction(true);
+        const updatedData = {
+          ...appData,
+          transactions: appData.transactions.filter(t => t.id !== transactionToDelete.id)
+        };
+        try {
+          await persistUserData(updatedData);
           setAppData(updatedData);
-          updateFirestore(updatedData);
+          setTransactionToDelete(null);
           showToast('Transaksi berhasil dihapus', 'info');
+        } catch (error) {
+          console.error('Gagal menghapus transaksi dari Firebase:', error);
+          showToast('Transaksi gagal dihapus. Periksa koneksi internet lalu coba lagi.', 'error');
+        } finally {
+          setIsDeletingTransaction(false);
         }
       };
 
@@ -741,8 +781,8 @@
         <div className="flex h-screen overflow-hidden bg-slate-100 dark:bg-slate-950 p-0 md:gap-4 md:p-3 lg:p-4 transition-colors">
           {/* Toast Notification */}
           {notification && (
-            <div className={`fixed top-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-white font-medium text-sm flex items-center space-x-2 transition-all duration-300 ${notification.type === 'info' ? 'bg-amber-600' : 'bg-emerald-600'}`}>
-              <Icon name={notification.type === 'info' ? 'alert-circle' : 'check-circle'} className="w-5 h-5" />
+            <div className={`fixed top-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-white font-medium text-sm flex items-center space-x-2 transition-all duration-300 ${notification.type === 'error' ? 'bg-rose-600' : notification.type === 'info' ? 'bg-amber-600' : 'bg-emerald-600'}`}>
+              <Icon name={notification.type === 'error' ? 'x-circle' : notification.type === 'info' ? 'alert-circle' : 'check-circle'} className="w-5 h-5" />
               <span>{notification.msg}</span>
             </div>
           )}
@@ -896,6 +936,7 @@
                 <SettingsView 
                   appData={appData}
                   currentUser={currentUser}
+                  onSaveProfile={handleSaveProfile}
                   setAppData={(updater) => {
                     const newData = typeof updater === 'function' ? updater(appData) : updater;
                     setAppData(newData);
@@ -916,7 +957,7 @@
 
           {/* BOTTOM NAVIGATION (Mobile) */}
           <nav aria-label="Navigasi utama" className="md:hidden fixed bottom-0 left-0 right-0 bg-white dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700/60 px-2 py-2 flex justify-around z-20 shadow-lg" style={{ paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom))' }}>
-            {MAIN_NAV_ITEMS.filter(item => item.id !== 'kalkulator').map(item => (
+            {MAIN_NAV_ITEMS.map(item => (
               <button
                 key={item.id}
                 type="button"
@@ -933,6 +974,37 @@
               </button>
             ))}
           </nav>
+
+          {transactionToDelete && (
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
+              <div role="dialog" aria-modal="true" aria-labelledby="delete-transaction-title" className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-800">
+                <div>
+                  <h3 id="delete-transaction-title" className="font-bold text-slate-900 dark:text-white">Hapus transaksi?</h3>
+                  <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                    Transaksi “{transactionToDelete.keterangan}” akan dihapus dari akun Anda.
+                  </p>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTransactionToDelete(null)}
+                    disabled={isDeletingTransaction}
+                    className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmDeleteTransaction}
+                    disabled={isDeletingTransaction}
+                    className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:cursor-wait disabled:opacity-70"
+                  >
+                    {isDeletingTransaction ? 'Menghapus...' : 'Hapus'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* TRANSACTION MODAL (UNTUK ADD/EDIT) */}
           {isModalOpen && (
@@ -1734,8 +1806,10 @@
     }
 
     // --- VIEW 4: SETTINGS VIEW ---
-    function SettingsView({ appData, setAppData, currentUser, onSaveProfilePhoto, onChangePassword, showToast, onExportBackup, onImportBackup, onImportExcel, onClearData, onLogout }) {
+    function SettingsView({ appData, setAppData, currentUser, onSaveProfile, onSaveProfilePhoto, onChangePassword, showToast, onExportBackup, onImportBackup, onImportExcel, onClearData, onLogout }) {
       const [userName, setUserName] = useState(appData.user.name);
+      const [profileError, setProfileError] = useState('');
+      const [isSavingProfile, setIsSavingProfile] = useState(false);
       const [profilePhotoFile, setProfilePhotoFile] = useState(null);
       const [profilePhotoPreview, setProfilePhotoPreview] = useState(null);
       const [profilePhotoError, setProfilePhotoError] = useState('');
@@ -1781,10 +1855,19 @@
         setProfilePhotoFile(file);
       };
 
-      const handleSaveProfile = (e) => {
+      const handleSaveProfile = async (e) => {
         e.preventDefault();
-        setAppData(prev => ({ ...prev, user: { ...prev.user, name: userName } }));
-        showToast('Profil berhasil diperbarui!');
+        setProfileError('');
+        setIsSavingProfile(true);
+        try {
+          await onSaveProfile(userName);
+          showToast('Profil berhasil diperbarui!');
+        } catch (error) {
+          console.error('Gagal menyimpan profil:', error);
+          setProfileError('Profil gagal disimpan ke Firebase. Periksa koneksi internet lalu coba lagi.');
+        } finally {
+          setIsSavingProfile(false);
+        }
       };
 
       const handleSaveProfilePhoto = async (e) => {
@@ -1804,7 +1887,7 @@
           showToast('Foto profil berhasil diperbarui.');
         } catch (error) {
           console.error('Gagal menyimpan foto profil:', error);
-          setProfilePhotoError(error.message || 'Foto profil gagal disimpan.');
+          setProfilePhotoError(getImageUploadErrorMessage(error));
         } finally {
           setIsSavingPhoto(false);
         }
@@ -1904,8 +1987,9 @@
                   className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl bg-slate-50 dark:bg-slate-700/50 text-sm dark:text-white focus:outline-none focus:border-brand-500"
                 />
               </div>
-              <button type="submit" className="px-4 py-2 bg-brand-600 text-white rounded-xl text-xs font-semibold hover:bg-brand-700 transition-colors">
-                Simpan Perubahan
+              {profileError && <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">{profileError}</p>}
+              <button type="submit" disabled={isSavingProfile} className="px-4 py-2 bg-brand-600 text-white rounded-xl text-xs font-semibold hover:bg-brand-700 transition-colors disabled:cursor-wait disabled:opacity-70">
+                {isSavingProfile ? 'Menyimpan...' : 'Simpan Perubahan'}
               </button>
             </form>
           </div>
@@ -2036,6 +2120,8 @@
       const [proofError, setProofError] = useState('');
       const [formError, setFormError] = useState('');
       const [isUploadingProof, setIsUploadingProof] = useState(false);
+      const [isSavingTransaction, setIsSavingTransaction] = useState(false);
+      const [proofUploadFailed, setProofUploadFailed] = useState(false);
       const [cameraStream, setCameraStream] = useState(null);
       const [cameraError, setCameraError] = useState('');
       const [isOpeningCamera, setIsOpeningCamera] = useState(false);
@@ -2160,8 +2246,34 @@
 
         setProofError('');
         setFormError('');
+        setProofUploadFailed(false);
         setProofFile(file);
         setCameraStream(null);
+      };
+
+      const saveTransaction = async (buktiTransaksi) => {
+        const tx = {
+          id: editingTransaction ? editingTransaction.id : 'tx-' + Date.now(),
+          tanggal,
+          jenis,
+          kategori,
+          keterangan,
+          metode,
+          nominal: Number(nominal),
+          waktuInput: editingTransaction ? editingTransaction.waktuInput : new Date().toISOString(),
+          buktiTransaksi
+        };
+
+        setIsSavingTransaction(true);
+        setFormError('');
+        try {
+          await onSave(tx);
+        } catch (error) {
+          console.error('Gagal menyimpan transaksi:', error);
+          setFormError(error.message || 'Transaksi gagal disimpan. Silakan coba lagi.');
+        } finally {
+          setIsSavingTransaction(false);
+        }
       };
 
       const handleSubmit = async (e) => {
@@ -2180,30 +2292,29 @@
           ? editingTransaction.buktiTransaksi
           : null;
         setFormError('');
+        setProofUploadFailed(false);
         if (proofFile) {
           setIsUploadingProof(true);
           try {
-          buktiTransaksi = await uploadImageToCloudinary(proofFile);
+            buktiTransaksi = await uploadImageToCloudinary(proofFile);
           } catch (error) {
             console.error('Gagal mengunggah bukti transaksi:', error);
-            setFormError(error.message || 'Bukti transaksi gagal diunggah.');
+            setFormError(getImageUploadErrorMessage(error));
+            setProofUploadFailed(true);
             setIsUploadingProof(false);
             return;
           }
           setIsUploadingProof(false);
         }
 
-        onSave({
-          id: editingTransaction ? editingTransaction.id : 'tx-' + Date.now(),
-          tanggal,
-          jenis,
-          kategori,
-          keterangan,
-          metode,
-          nominal: numVal,
-          waktuInput: editingTransaction ? editingTransaction.waktuInput : new Date().toISOString(),
-          buktiTransaksi
-        });
+        await saveTransaction(buktiTransaksi);
+      };
+
+      const handleSaveWithoutNewProof = () => {
+        const existingProof = editingTransaction && editingTransaction.buktiTransaksi
+          ? editingTransaction.buktiTransaksi
+          : null;
+        saveTransaction(existingProof);
       };
 
       return (
@@ -2214,7 +2325,7 @@
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 {editingTransaction ? 'Edit Transaksi' : 'Tambah Transaksi Baru'}
               </h3>
-              <button type="button" onClick={onClose} disabled={isUploadingProof || isOpeningCamera} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-50">
+              <button type="button" onClick={onClose} disabled={isUploadingProof || isSavingTransaction || isOpeningCamera} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 disabled:opacity-50">
                 <Icon name="x" className="w-5 h-5" />
               </button>
             </div>
@@ -2346,6 +2457,7 @@
                           onClick={() => {
                             setProofFile(null);
                             setProofError('');
+                            setProofUploadFailed(false);
                             if (proofInputRef.current) proofInputRef.current.value = '';
                           }}
                           disabled={isUploadingProof}
@@ -2429,7 +2541,21 @@
                   </div>
                 </div>
                 {proofError && <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{proofError}</p>}
-                {formError && <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{formError}</p>}
+                {formError && (
+                  <div className="mt-1 space-y-2">
+                    <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400">{formError}</p>
+                    {proofUploadFailed && (
+                      <button
+                        type="button"
+                        onClick={handleSaveWithoutNewProof}
+                        disabled={isSavingTransaction || isUploadingProof}
+                        className="rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700"
+                      >
+                        {isSavingTransaction ? 'Menyimpan...' : editingTransaction && editingTransaction.buktiTransaksi ? 'Simpan tanpa mengganti bukti' : 'Simpan tanpa bukti'}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {cameraError && <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400">{cameraError}</p>}
               </div>
 
@@ -2437,17 +2563,17 @@
                 <button
                   type="button"
                   onClick={onClose}
-                  disabled={isUploadingProof || isOpeningCamera}
+                  disabled={isUploadingProof || isSavingTransaction || isOpeningCamera}
                   className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-600 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  disabled={isUploadingProof || isOpeningCamera}
+                  disabled={isUploadingProof || isSavingTransaction || isOpeningCamera}
                   className="px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold shadow-md shadow-brand-500/20 disabled:cursor-wait disabled:opacity-70"
                 >
-                  {isUploadingProof ? 'Mengunggah bukti...' : 'Simpan Transaksi'}
+                  {isUploadingProof ? 'Mengunggah bukti...' : isSavingTransaction ? 'Menyimpan transaksi...' : 'Simpan Transaksi'}
                 </button>
               </div>
             </form>
