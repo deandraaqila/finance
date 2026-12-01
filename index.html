@@ -780,7 +780,9 @@
           }
         } catch (err) {
           console.error(err);
-          setError(err.message || 'Terjadi kesalahan autentikasi');
+          setError(isLogin
+            ? 'Gagal masuk. Pastikan email dan password sudah benar.'
+            : err.message || 'Terjadi kesalahan saat membuat akun.');
         } finally {
           setLoading(false);
         }
