@@ -18,6 +18,25 @@ for (const file of webFiles) {
   fs.copyFileSync(source, path.join(webDirectory, file));
 }
 
+const fontSourceDirectory = path.join(
+  projectRoot,
+  'node_modules',
+  '@fontsource',
+  'plus-jakarta-sans',
+  'files',
+);
+const fontOutputDirectory = path.join(webDirectory, 'files');
+fs.mkdirSync(fontOutputDirectory, { recursive: true });
+
+for (const weight of ['400', '500', '600', '700']) {
+  const fontFile = `plus-jakarta-sans-latin-${weight}-normal.woff2`;
+  const source = path.join(fontSourceDirectory, fontFile);
+  if (!fs.existsSync(source)) {
+    throw new Error(`Required font file not found: ${source}`);
+  }
+  fs.copyFileSync(source, path.join(fontOutputDirectory, fontFile));
+}
+
 const vendorEntry = [
   "import React from 'react';",
   "import ReactDOM from 'react-dom/client';",
@@ -94,7 +113,7 @@ html = html.replace(
   '<script async src="https://unpkg.com/lucide@latest"></script>',
 );
 html = html.replace(
-  /@import url\('https:\/\/fonts\.googleapis\.com[^;]+;\s*/,
+  /^\s*@import url\('https:\/\/fonts\.googleapis\.com[^']+'\);\s*\r?\n/m,
   '',
 );
 
